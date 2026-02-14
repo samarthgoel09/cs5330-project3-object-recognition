@@ -1,0 +1,32 @@
+
+# Executables
+bin/
+*.exe
+*.obj
+
+# Visual Studio files
+.vs/
+.vscode/
+*.vcxproj
+*.vcxproj.filters
+*.sln
+
+# Data files
+data/
+training_data/*.jpg
+training_data/*.png
+
+# Development images (your partner downloads separately)
+dev_images/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Captured images and videos
+*.jpg
+*.png
+*.avi
+
+# Keep training CSV
+!training_data/*.csv
