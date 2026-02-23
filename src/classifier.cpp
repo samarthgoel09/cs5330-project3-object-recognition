@@ -1,6 +1,6 @@
 // =====================================================
 // classifier.cpp
-// Name: Samarth Goel
+// Name: Samarth Goel, Eugenie Mangon
 // Date: 2026-02-02
 // Purpose: Real-time object classification using scaled
 //          Euclidean distance and nearest-neighbor matching.
@@ -63,7 +63,6 @@ void thresholdImage(const cv::Mat &src, cv::Mat &dst, int thresholdValue) {
     int rows = src.rows;
     int cols = src.cols;
 
-    // Convert to grayscale if needed
     cv::Mat grey;
     if (src.channels() == 3) {
         cv::cvtColor(src, grey, cv::COLOR_BGR2GRAY);
@@ -71,18 +70,14 @@ void thresholdImage(const cv::Mat &src, cv::Mat &dst, int thresholdValue) {
         grey = src.clone();
     }
 
-    // Optional: blur to make regions more uniform (preprocessing)
     cv::GaussianBlur(grey, grey, cv::Size(5, 5), 0);
 
-    // Initialize output
     dst = cv::Mat::zeros(rows, cols, CV_8UC1);
 
-    // --- From-scratch pixel loop ---
     for (int i = 0; i < rows; i++) {
         const uchar *greyRow = grey.ptr<uchar>(i);
         uchar *dstRow = dst.ptr<uchar>(i);
         for (int j = 0; j < cols; j++) {
-            // Inverse threshold: dark pixels (object) -> 255, bright pixels (background) -> 0
             if (greyRow[j] < thresholdValue) {
                 dstRow[j] = 255;
             } else {
@@ -114,12 +109,6 @@ int computeDynamicThreshold(const cv::Mat &img) {
  * Custom erosion: a foreground pixel stays foreground only if
  * ALL pixels within the structuring element window are foreground.
  * Otherwise it becomes background.
- *
- * Parameters:
- *   src      - input binary image (CV_8UC1, values 0 or 255)
- *   dst      - output eroded image
- *   kernelH  - structuring element half-height (full = 2*kernelH + 1)
- *   kernelW  - structuring element half-width  (full = 2*kernelW + 1)
  */
 void customErosion(const cv::Mat &src, cv::Mat &dst, int kernelH = 2, int kernelW = 2) {
     int rows = src.rows;
@@ -135,7 +124,6 @@ void customErosion(const cv::Mat &src, cv::Mat &dst, int kernelH = 2, int kernel
                     int ni = i + ki;
                     int nj = j + kj;
 
-                    // Out-of-bounds pixels treated as background
                     if (ni < 0 || ni >= rows || nj < 0 || nj >= cols) {
                         allForeground = false;
                     } else if (src.at<uchar>(ni, nj) == 0) {
@@ -209,7 +197,7 @@ void customClosing(const cv::Mat &src, cv::Mat &dst, int kernelH = 2, int kernel
  */
 void morphologicalCleanup(const cv::Mat &src, cv::Mat &dst) {
     cv::Mat temp;
-    customOpening(src, temp, 2, 2);   // 5x5 kernel
+    customOpening(src, temp, 2, 2);
     customClosing(temp, dst, 2, 2);
 }
 
@@ -263,7 +251,6 @@ RegionFeatures extractLargestRegion(cv::Mat &binary, int minArea = 500) {
 
     double w = rf.boundingBox.size.width;
     double h = rf.boundingBox.size.height;
-    // Always store aspect ratio as smaller/larger so it's rotation invariant
     rf.aspectRatio = (w > h) ? (h / w) : (w / h);
 
     return rf;
@@ -333,7 +320,7 @@ void appendTrainingSample(const std::string &filename,
 }
 
 // ============================================================
-// Classification – Scaled Euclidean Distance
+// Classification - Scaled Euclidean Distance
 // ============================================================
 
 /*
@@ -360,7 +347,7 @@ void computeFeatureStdev(const std::vector<TrainingSample> &samples,
     for (int i = 0; i < NUM_FEATURES; i++) {
         var[i] /= (n - 1);
         stdev[i] = sqrt(var[i]);
-        if (stdev[i] < 1e-12) stdev[i] = 1.0;   // avoid division by zero
+        if (stdev[i] < 1e-12) stdev[i] = 1.0;
     }
 }
 
@@ -380,7 +367,7 @@ double scaledEuclidean(const double a[NUM_FEATURES],
 }
 
 /*
- * Nearest-neighbor classification.
+ * Nearest-neighbor classification using scaled Euclidean distance.
  * Returns the label of the closest training sample and the distance.
  */
 std::string classifyNN(const double query[NUM_FEATURES],
@@ -434,6 +421,50 @@ std::string classifyKNN(const double query[NUM_FEATURES],
     return best;
 }
 
+/*
+ * Manhattan distance classifier.
+ * Sums absolute differences divided by standard deviation.
+ * Less sensitive to outliers than squared Euclidean.
+ */
+std::string classifyManhattan(const double query[NUM_FEATURES],
+                               const std::vector<TrainingSample> &samples,
+                               const double stdev[NUM_FEATURES],
+                               double &bestDist) {
+    std::string bestLabel = "unknown";
+    bestDist = 1e30;
+    for (const auto &s : samples) {
+        double sum = 0.0;
+        for (int i = 0; i < NUM_FEATURES; i++)
+            sum += fabs((query[i] - s.features[i]) / stdev[i]);
+        if (sum < bestDist) { bestDist = sum; bestLabel = s.label; }
+    }
+    return bestLabel;
+}
+
+/*
+ * Cosine similarity classifier.
+ * Measures the angle between feature vectors rather than magnitude.
+ * Distance = 1 - cosine_similarity, so 0 = identical, 2 = opposite.
+ */
+std::string classifyCosine(const double query[NUM_FEATURES],
+                            const std::vector<TrainingSample> &samples,
+                            double &bestDist) {
+    std::string bestLabel = "unknown";
+    bestDist = 1e30;
+    for (const auto &s : samples) {
+        double dot = 0, normA = 0, normB = 0;
+        for (int i = 0; i < NUM_FEATURES; i++) {
+            dot   += query[i] * s.features[i];
+            normA += query[i] * query[i];
+            normB += s.features[i] * s.features[i];
+        }
+        double sim = (normA > 0 && normB > 0) ? dot / (sqrt(normA) * sqrt(normB)) : 0;
+        double dist = 1.0 - sim;
+        if (dist < bestDist) { bestDist = dist; bestLabel = s.label; }
+    }
+    return bestLabel;
+}
+
 // ============================================================
 // Drawing helpers
 // ============================================================
@@ -442,158 +473,202 @@ void drawFeatures(cv::Mat &display, const RegionFeatures &rf,
                   const std::string &label, double dist) {
     if (rf.label == -1) return;
 
-    // Centroid
     cv::circle(display, rf.centroid, 6, cv::Scalar(0, 255, 0), -1);
 
-    // Oriented bounding box
     cv::Point2f verts[4];
     rf.boundingBox.points(verts);
     for (int i = 0; i < 4; i++)
         cv::line(display, verts[i], verts[(i + 1) % 4], cv::Scalar(255, 0, 0), 2);
 
-    // Orientation axis
     int len = 60;
     cv::Point endPt(rf.centroid.x + len * cos(rf.orientation),
                     rf.centroid.y + len * sin(rf.orientation));
     cv::line(display, rf.centroid, endPt, cv::Scalar(0, 0, 255), 3);
 
-    // Label text
     char text[128];
-    sprintf(text, "%s (d=%.2f)", label.c_str(), dist);
+    snprintf(text, sizeof(text), "%s (d=%.2f)", label.c_str(), dist);
     cv::putText(display, text,
                 cv::Point(rf.centroid.x - 40, rf.centroid.y - 20),
-                cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 255), 2);
+                cv::FONT_HERSHEY_SIMPLEX, 2.7, cv::Scalar(0, 255, 255), 3);
 }
 
 // ============================================================
-// Main – real-time classification + training mode
+// Bar chart visualization (Extension 5)
+// Displays the nearest-neighbor distance to each unique class
+// as a horizontal bar chart. The predicted (winning) class is
+// highlighted in green; all others are shown in blue.
+// Shorter bars = closer match = more confident classification.
+// ============================================================
+
+void drawBarChart(const double query[NUM_FEATURES],
+                  const std::vector<TrainingSample> &samples,
+                  const double stdev[NUM_FEATURES],
+                  const std::string &predicted,
+                  const std::string &metric) {
+
+    // Compute best distance per unique class
+    std::map<std::string, double> bestPerClass;
+    for (const auto &s : samples) {
+        double d;
+        if (metric == "manhattan") {
+            d = 0;
+            for (int i = 0; i < NUM_FEATURES; i++)
+                d += fabs((query[i] - s.features[i]) / stdev[i]);
+        } else if (metric == "cosine") {
+            double dot = 0, normA = 0, normB = 0;
+            for (int i = 0; i < NUM_FEATURES; i++) {
+                dot   += query[i] * s.features[i];
+                normA += query[i] * query[i];
+                normB += s.features[i] * s.features[i];
+            }
+            double sim = (normA > 0 && normB > 0) ? dot / (sqrt(normA) * sqrt(normB)) : 0;
+            d = 1.0 - sim;
+        } else {
+            d = scaledEuclidean(query, s.features, stdev);
+        }
+
+        if (bestPerClass.find(s.label) == bestPerClass.end() || d < bestPerClass[s.label])
+            bestPerClass[s.label] = d;
+    }
+
+    // Sort classes by distance for clean display
+    std::vector<std::pair<double, std::string>> sorted;
+    for (const auto &p : bestPerClass)
+        sorted.push_back({p.second, p.first});
+    std::sort(sorted.begin(), sorted.end());
+
+    int numClasses = (int)sorted.size();
+    int chartW = 800;
+    int barH = 45;
+    int padding = 15;
+    int labelW = 160;
+    int chartH = numClasses * (barH + padding) + 80;
+
+    cv::Mat chart(chartH, chartW, CV_8UC3, cv::Scalar(30, 30, 30));
+
+    // Title
+    cv::putText(chart, "Classification Confidence (lower = better match)",
+                cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 0.6,
+                cv::Scalar(200, 200, 200), 1);
+
+    // Find max distance for scaling
+    double maxDist = sorted.back().first;
+    if (maxDist < 1e-9) maxDist = 1.0;
+
+    int maxBarW = chartW - labelW - 120;
+
+    for (int i = 0; i < numClasses; i++) {
+        double dist = sorted[i].first;
+        std::string lbl = sorted[i].second;
+
+        int y = 50 + i * (barH + padding);
+        bool isWinner = (lbl == predicted);
+
+        // Label
+        cv::Scalar labelColor = isWinner ? cv::Scalar(0, 255, 100) : cv::Scalar(180, 180, 180);
+        cv::putText(chart, lbl, cv::Point(10, y + barH - 10),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.6, labelColor, isWinner ? 2 : 1);
+
+        // Bar
+        int barLen = (int)(dist / maxDist * maxBarW);
+        barLen = std::max(barLen, 3);
+        cv::Scalar barColor = isWinner ? cv::Scalar(0, 220, 80) : cv::Scalar(100, 140, 220);
+        cv::rectangle(chart,
+                      cv::Point(labelW, y),
+                      cv::Point(labelW + barLen, y + barH),
+                      barColor, -1);
+
+        // Distance value
+        char val[32];
+        snprintf(val, sizeof(val), "%.3f", dist);
+        cv::putText(chart, val,
+                    cv::Point(labelW + barLen + 8, y + barH - 10),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.55,
+                    cv::Scalar(220, 220, 220), 1);
+    }
+
+    cv::imshow("Classification Confidence", chart);
+}
+
+// ============================================================
+// Main - still image classification with selectable metric
 //
 // Pipeline:
-//   1. Capture frame
+//   1. Load image from file
 //   2. thresholdImage()       <- FROM SCRATCH (manual pixel loop)
 //   3. morphologicalCleanup() <- FROM SCRATCH (custom erosion/dilation)
 //   4. extractLargestRegion() -> features
-//   5. classifyNN()           -> predicted label
-//   6. Draw overlays and display
+//   5. classify with selected metric -> predicted label
+//   6. Draw overlays, bar chart, and save output
 // ============================================================
 
 int main(int argc, char *argv[]) {
-    std::string trainingFile = "training_data/features.csv";
-    if (argc >= 2) trainingFile = argv[1];
+    if(argc < 2) {
+        std::cout << "Usage: ./bin/classifier <image_path> [metric] [training_file]" << std::endl;
+        std::cout << "Metrics: euclidean (default), manhattan, cosine" << std::endl;
+        std::cout << "Example: ./bin/classifier phone.png manhattan" << std::endl;
+        return -1;
+    }
 
-    // Load existing training data
+    std::string imagePath    = argv[1];
+    std::string metric       = (argc >= 3) ? argv[2] : "euclidean";
+    std::string trainingFile = (argc >= 4) ? argv[3] : "training_data/features.csv";
+
     std::vector<TrainingSample> trainingDB = loadTrainingData(trainingFile);
     double stdev[NUM_FEATURES];
     computeFeatureStdev(trainingDB, stdev);
 
-    // Open camera
-    cv::VideoCapture cap(0);
-    if (!cap.isOpened()) {
-        std::cerr << "Unable to open video device" << std::endl;
-        return -1;
-    }
-
-    cv::namedWindow("Classifier", cv::WINDOW_AUTOSIZE);
-    int manualThreshold = 128;
-    int minRegionSize = 500;
-    bool useDynamic = false;
-    double unknownThreshold = 5.0;   // distance above which object is "unknown"
-
-    cv::createTrackbar("Threshold", "Classifier", &manualThreshold, 255);
-    cv::createTrackbar("Min Size", "Classifier", &minRegionSize, 5000);
-
     std::cout << "\n=== Object Recognition System ===" << std::endl;
     std::cout << "  Thresholding:  FROM SCRATCH (manual pixel loop)" << std::endl;
     std::cout << "  Morphology:    FROM SCRATCH (custom erosion/dilation)" << std::endl;
-    std::cout << "  Classifier:    Scaled Euclidean + Nearest Neighbor" << std::endl;
-    std::cout << "\nTraining DB: " << trainingDB.size() << " samples" << std::endl;
-    std::cout << "\nControls:" << std::endl;
-    std::cout << "  q       - Quit" << std::endl;
-    std::cout << "  d       - Toggle dynamic threshold" << std::endl;
-    std::cout << "  n       - Add new training sample (prompts for label)" << std::endl;
-    std::cout << "  s       - Save screenshot" << std::endl;
-    std::cout << "  +/-     - Adjust unknown threshold (current: "
-              << unknownThreshold << ")" << std::endl;
+    std::cout << "  Metric:        " << metric << std::endl;
+    std::cout << "  Training DB:   " << trainingDB.size() << " samples" << std::endl;
 
-    cv::Mat frame, thresholded, cleaned;
+    cv::Mat frame = cv::imread(imagePath);
+    if(frame.empty()) { std::cerr << "Could not read image: " << imagePath << std::endl; return -1; }
 
-    for (;;) {
-        cap >> frame;
-        if (frame.empty()) break;
+    int thresh = computeDynamicThreshold(frame);
+    cv::Mat thresholded, cleaned;
+    thresholdImage(frame, thresholded, thresh);       // FROM SCRATCH
+    morphologicalCleanup(thresholded, cleaned);       // FROM SCRATCH
 
-        // --- Pipeline (uses from-scratch implementations) ---
-        int thresh = useDynamic ? computeDynamicThreshold(frame) : manualThreshold;
-        thresholdImage(frame, thresholded, thresh);       // FROM SCRATCH
-        morphologicalCleanup(thresholded, cleaned);       // FROM SCRATCH
+    RegionFeatures rf = extractLargestRegion(cleaned, 500);
 
-        RegionFeatures rf = extractLargestRegion(cleaned, minRegionSize);
+    cv::Mat display = frame.clone();
+    std::string predicted = "unknown";
+    double bestDist = 0;
 
-        cv::Mat display = frame.clone();
+    if(rf.label != -1 && !trainingDB.empty()) {
+        double queryFeats[NUM_FEATURES];
+        featuresToArray(rf, queryFeats);
 
-        if (rf.label != -1 && !trainingDB.empty()) {
-            double queryFeats[NUM_FEATURES];
-            featuresToArray(rf, queryFeats);
-
-            double bestDist;
-            std::string predicted = classifyNN(queryFeats, trainingDB, stdev, bestDist);
-
-            // Unknown detection
-            if (bestDist > unknownThreshold) predicted = "unknown";
-
-            drawFeatures(display, rf, predicted, bestDist);
-        } else if (rf.label != -1) {
-            drawFeatures(display, rf, "no training data", 0);
+        if(metric == "manhattan") {
+            predicted = classifyManhattan(queryFeats, trainingDB, stdev, bestDist);
+            if(bestDist > 3.5) predicted = "unknown";
+        } else if(metric == "cosine") {
+            predicted = classifyCosine(queryFeats, trainingDB, bestDist);
+            if(bestDist > 0.02) predicted = "unknown";
+        } else {
+            predicted = classifyNN(queryFeats, trainingDB, stdev, bestDist);
+            if(bestDist > 2.0) predicted = "unknown";
         }
 
-        // HUD
-        char hud[128];
-        sprintf(hud, "Thresh: %d | DB: %d samples | Unk cutoff: %.1f",
-                thresh, (int)trainingDB.size(), unknownThreshold);
-        cv::putText(display, hud, cv::Point(10, 30),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(0, 255, 0), 2);
-
-        cv::imshow("Classifier", display);
-
-        // --- Key handling ---
-        int key = cv::waitKey(10);
-        if (key == 'q') break;
-        else if (key == 'd') {
-            useDynamic = !useDynamic;
-            std::cout << "Dynamic threshold: " << (useDynamic ? "ON" : "OFF") << std::endl;
-        }
-        else if (key == 'n') {
-            // Training mode: prompt for label
-            if (rf.label == -1) {
-                std::cout << "No object detected — cannot add sample." << std::endl;
-                continue;
-            }
-            std::cout << "Enter object label: ";
-            std::string newLabel;
-            std::getline(std::cin, newLabel);
-            if (!newLabel.empty()) {
-                appendTrainingSample(trainingFile, newLabel, rf);
-                // Reload DB
-                trainingDB = loadTrainingData(trainingFile);
-                computeFeatureStdev(trainingDB, stdev);
-                std::cout << "Added sample for '" << newLabel
-                          << "'. DB now has " << trainingDB.size() << " samples." << std::endl;
-            }
-        }
-        else if (key == 's') {
-            cv::imwrite("classifier_output.jpg", display);
-            cv::imwrite("classifier_thresholded.jpg", thresholded);
-            cv::imwrite("classifier_cleaned.jpg", cleaned);
-            std::cout << "Screenshots saved (output, thresholded, cleaned)." << std::endl;
-        }
-        else if (key == '+' || key == '=') {
-            unknownThreshold += 0.5;
-            std::cout << "Unknown threshold: " << unknownThreshold << std::endl;
-        }
-        else if (key == '-') {
-            unknownThreshold = std::max(0.5, unknownThreshold - 0.5);
-            std::cout << "Unknown threshold: " << unknownThreshold << std::endl;
-        }
+        // Draw bar chart showing distances to all classes
+        double queryFeats2[NUM_FEATURES];
+        featuresToArray(rf, queryFeats2);
+        drawBarChart(queryFeats2, trainingDB, stdev, predicted, metric);
     }
+
+    drawFeatures(display, rf, predicted + " [" + metric + "]", bestDist);
+    std::cout << "Classified as: " << predicted << " (distance: " << bestDist << ")" << std::endl;
+
+    std::string baseName = imagePath.substr(0, imagePath.find_last_of('.'));
+    std::string outPath = baseName + "_" + metric + ".jpg";
+    cv::imwrite(outPath, display);
+    std::cout << "Saved: " << outPath << std::endl;
+
+    cv::imshow("Classifier", display);
+    cv::waitKey(0);
 
     return 0;
 }

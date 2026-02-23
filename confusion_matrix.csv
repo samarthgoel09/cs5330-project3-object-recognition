@@ -1,0 +1,12 @@
+True\Predicted,charger,glasses,hairtie,keys,mouse,phone,remote,scissors,sunglasses,wallet
+charger,3,0,0,0,0,0,0,0,0,0
+glasses,0,3,0,0,0,0,0,0,0,0
+hairtie,0,0,3,0,0,0,0,0,0,0
+keys,0,0,0,3,0,0,0,0,0,0
+mouse,0,0,0,0,3,0,0,0,0,0
+phone,0,0,0,1,0,2,0,0,0,0
+remote,0,0,0,0,0,0,3,0,0,0
+scissors,0,0,0,0,0,0,0,3,0,0
+sunglasses,0,0,0,0,0,0,0,0,3,0
+wallet,0,0,0,0,0,0,0,0,0,3
+

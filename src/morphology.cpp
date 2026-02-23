@@ -59,7 +59,7 @@ int main(int argc, char *argv[]) {
     cv::namedWindow("Cleaned", cv::WINDOW_AUTOSIZE);
     
     cv::Mat frame, thresholded, cleaned;
-    int manualThreshold = 128;
+    int manualThreshold = 70;
     bool useDynamic = false;
     bool showMorphology = true;
     

@@ -1,6 +1,6 @@
 // =====================================================
 // embedding_classifier.cpp
-// Name: Samarth Goel
+// Name: Samarth Goel, Eugenie Mangon
 // Date: 2026-02-02
 // Purpose: One-shot classification using ResNet18 CNN
 //          embeddings. Uses the same preprocessing as the
@@ -9,12 +9,12 @@
 //          full pipeline.
 //
 // Requires:
-//   - ResNet18 ONNX model (resnet18.onnx)
+//   - ResNet18 ONNX model (resnet18-v2-7.onnx)
 //   - training_data/embeddings.csv  (built on the fly)
 //   - training_data/features.csv    (for comparison mode)
 //
 // Usage:
-//   embedding_classifier <resnet18.onnx> [embed.csv] [features.csv]
+//   embedding_classifier <resnet18.onnx> <image> [embed.csv] [features.csv]
 // =====================================================
 
 #include <opencv2/opencv.hpp>
@@ -32,12 +32,8 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-// ============================================================
-// Constants
-// ============================================================
-const int EMBED_DIM = 512;       // ResNet18 embedding size
-const int ORNET_SIZE = 224;      // Network input size
-const int NUM_FEATURES = 9;      // Hand-built feature count
+const int ORNET_SIZE = 224;
+const int NUM_FEATURES = 9;
 
 // ============================================================
 // Data structures
@@ -56,14 +52,13 @@ struct TrainingSample {
 struct RegionFeatures {
     int label;
     cv::Point centroid;
-    double orientation;       // theta in radians
+    double orientation;
     cv::RotatedRect boundingBox;
     double percentFilled;
     double huMoments[7];
     double aspectRatio;
-    // Axis projections for embedding ROI extraction
-    float minE1, maxE1;       // min/max along primary axis
-    float minE2, maxE2;       // min/max along secondary axis
+    float minE1, maxE1;
+    float minE2, maxE2;
 };
 
 // ============================================================
@@ -126,8 +121,8 @@ void customDilation(const cv::Mat &src, cv::Mat &dst, int kH = 2, int kW = 2) {
 
 void morphologicalCleanup(const cv::Mat &src, cv::Mat &dst) {
     cv::Mat t1, t2;
-    customErosion(src, t1); customDilation(t1, t2);   // opening
-    customDilation(t2, t1); customErosion(t1, dst);    // closing
+    customErosion(src, t1); customDilation(t1, t2);
+    customDilation(t2, t1); customErosion(t1, dst);
 }
 
 // ============================================================
@@ -139,11 +134,6 @@ double computeOrientation(cv::Moments &m) {
     return 0.5 * atan2(2 * m.mu11, m.mu20 - m.mu02);
 }
 
-/*
- * Extract features from the largest region, including the
- * min/max projections along primary and secondary axes needed
- * for prepEmbeddingImage-style ROI extraction.
- */
 RegionFeatures extractLargestRegion(cv::Mat &binary, int minArea = 500) {
     RegionFeatures rf;
     rf.label = -1;
@@ -179,26 +169,19 @@ RegionFeatures extractLargestRegion(cv::Mat &binary, int minArea = 500) {
     double w = rf.boundingBox.size.width, h = rf.boundingBox.size.height;
     rf.aspectRatio = (w > h) ? (h / w) : (w / h);
 
-    // Compute projections along primary (e1) and secondary (e2) axes
-    // e1 = (cos(theta), sin(theta))   — primary axis (least central moment)
-    // e2 = (-sin(theta), cos(theta))  — secondary axis
     double cosT = cos(rf.orientation);
     double sinT = sin(rf.orientation);
     int cx = rf.centroid.x;
     int cy = rf.centroid.y;
 
-    rf.minE1 = 1e9f;  rf.maxE1 = -1e9f;
-    rf.minE2 = 1e9f;  rf.maxE2 = -1e9f;
+    rf.minE1 = 1e9f; rf.maxE1 = -1e9f;
+    rf.minE2 = 1e9f; rf.maxE2 = -1e9f;
 
     for (const auto &pt : pts) {
         float dx = (float)(pt.x - cx);
         float dy = (float)(pt.y - cy);
-
-        // Project onto primary axis
         float proj1 = dx * (float)cosT + dy * (float)sinT;
-        // Project onto secondary axis
         float proj2 = -dx * (float)sinT + dy * (float)cosT;
-
         if (proj1 < rf.minE1) rf.minE1 = proj1;
         if (proj1 > rf.maxE1) rf.maxE1 = proj1;
         if (proj2 < rf.minE2) rf.minE2 = proj2;
@@ -215,102 +198,12 @@ void featuresToArray(const RegionFeatures &rf, double out[NUM_FEATURES]) {
 }
 
 // ============================================================
-// ROI extraction — matches professor's prepEmbeddingImage()
-//
-// Rotates the original image so the region's primary axis
-// aligns with X, then crops the bounding box using the
-// min/max projections along both axes.
+// Declarations for professor's utility functions (defined in utilities.cpp)
 // ============================================================
-
-void prepEmbeddingImage(cv::Mat &frame, cv::Mat &embimage,
-                        int cx, int cy, float theta,
-                        float minE1, float maxE1,
-                        float minE2, float maxE2,
-                        int debug = 0) {
-    // Rotate image to align primary axis with x-axis
-    cv::Mat rotatedImage;
-    cv::Mat M = cv::getRotationMatrix2D(cv::Point2f((float)cx, (float)cy),
-                                         -theta * 180.0f / (float)M_PI, 1.0);
-
-    // Make canvas large enough so nothing gets clipped
-    int largest = frame.cols > frame.rows ? frame.cols : frame.rows;
-    largest = (int)(1.414 * largest);
-    cv::warpAffine(frame, rotatedImage, M, cv::Size(largest, largest));
-
-    if (debug) {
-        cv::imshow("rotated", rotatedImage);
-    }
-
-    // Compute ROI from axis projections
-    int left   = cx + (int)minE1;
-    int top    = cy - (int)maxE2;
-    int width  = (int)maxE1 - (int)minE1;
-    int height = (int)maxE2 - (int)minE2;
-
-    // Bounds check
-    if (left < 0)   { width += left; left = 0; }
-    if (top  < 0)   { height += top; top = 0; }
-    if (left + width  >= rotatedImage.cols) width  = (rotatedImage.cols - 1) - left;
-    if (top  + height >= rotatedImage.rows) height = (rotatedImage.rows - 1) - top;
-
-    if (width <= 0 || height <= 0) {
-        // Fallback: center crop
-        int side = std::min(rotatedImage.rows, rotatedImage.cols) / 4;
-        left = rotatedImage.cols / 2 - side / 2;
-        top  = rotatedImage.rows / 2 - side / 2;
-        width = height = side;
-    }
-
-    if (debug) {
-        printf("ROI box: %d %d %d %d\n", left, top, width, height);
-    }
-
-    cv::Rect objroi(left, top, width, height);
-    cv::Mat extractedImage(rotatedImage, objroi);
-
-    if (debug) {
-        cv::imshow("extracted", extractedImage);
-    }
-
-    extractedImage.copyTo(embimage);
-}
-
-// ============================================================
-// getEmbedding — matches professor's utilities exactly
-//
-// Preprocessing:
-//   - Resize to 224x224
-//   - blobFromImage with scale = (1/255) * (1/0.226),
-//     mean = (124, 116, 104), swapRB = true
-//   - Forward through "onnx_node!resnetv22_flatten0_reshape0"
-//     to get the 512-dim embedding
-// ============================================================
-
-int getEmbedding(cv::Mat &src, cv::Mat &embedding, cv::dnn::Net &net, int debug = 0) {
-    cv::Mat blob;
-    cv::Mat resized;
-
-    cv::resize(src, resized, cv::Size(ORNET_SIZE, ORNET_SIZE));
-
-    cv::dnn::blobFromImage(resized,
-                            blob,
-                            (1.0 / 255.0) * (1.0 / 0.226),  // scale factor
-                            cv::Size(ORNET_SIZE, ORNET_SIZE),
-                            cv::Scalar(124, 116, 104),         // subtract mean (BGR)
-                            true,   // swapRB
-                            false,  // no center crop
-                            CV_32F);
-
-    net.setInput(blob);
-    embedding = net.forward("onnx_node!resnetv22_flatten0_reshape0");
-
-    if (debug) {
-        std::cout << "Embedding shape: " << embedding.size() << std::endl;
-        std::cout << embedding << std::endl;
-    }
-
-    return 0;
-}
+int getEmbedding(cv::Mat &src, cv::Mat &embedding, cv::dnn::Net &net, int debug);
+void prepEmbeddingImage(cv::Mat &frame, cv::Mat &embimage, int cx, int cy,
+                        float theta, float minE1, float maxE1,
+                        float minE2, float maxE2, int debug);
 
 // ============================================================
 // Embedding distance: Sum of Squared Differences (SSD)
@@ -319,24 +212,15 @@ int getEmbedding(cv::Mat &src, cv::Mat &embedding, cv::dnn::Net &net, int debug 
 float embeddingSSD(const std::vector<float> &a, const std::vector<float> &b) {
     float sum = 0;
     int n = std::min(a.size(), b.size());
-    for (int i = 0; i < n; i++) {
-        float d = a[i] - b[i];
-        sum += d * d;
-    }
+    for (int i = 0; i < n; i++) { float d = a[i] - b[i]; sum += d * d; }
     return sum;
 }
 
-// ============================================================
-// Convert cv::Mat embedding to vector<float>
-// ============================================================
-
 std::vector<float> matToVector(const cv::Mat &embedding) {
     std::vector<float> vec;
-    // Embedding is typically [1, 512]
     int total = embedding.total();
     const float *data = (const float *)embedding.data;
-    for (int i = 0; i < total; i++)
-        vec.push_back(data[i]);
+    for (int i = 0; i < total; i++) vec.push_back(data[i]);
     return vec;
 }
 
@@ -424,10 +308,6 @@ std::string classifyHandBuilt(const double query[], const std::vector<TrainingSa
     return best;
 }
 
-// ============================================================
-// Classify with embedding (SSD nearest neighbor)
-// ============================================================
-
 std::string classifyEmbedding(const std::vector<float> &query,
                                const std::vector<EmbeddingSample> &db,
                                float &bestDist) {
@@ -449,62 +329,46 @@ void drawResults(cv::Mat &display, const RegionFeatures &rf,
                  const std::string &hbfLabel, double hbfDist,
                  bool showComparison) {
     if (rf.label == -1) return;
-
-    // Bounding box
     cv::Point2f verts[4];
     rf.boundingBox.points(verts);
     for (int i = 0; i < 4; i++)
         cv::line(display, verts[i], verts[(i + 1) % 4], cv::Scalar(255, 0, 0), 2);
-
-    // Centroid
     cv::circle(display, rf.centroid, 5, cv::Scalar(0, 255, 0), -1);
-
-    // Orientation axis
     int len = 60;
     cv::Point endPt(rf.centroid.x + len * cos(rf.orientation),
                     rf.centroid.y + len * sin(rf.orientation));
     cv::line(display, rf.centroid, endPt, cv::Scalar(0, 0, 255), 3);
-
-    // CNN label
     char text[256];
-    sprintf(text, "[CNN] %s (ssd=%.2f)", cnnLabel.c_str(), cnnDist);
-    cv::putText(display, text,
-                cv::Point(rf.centroid.x - 80, rf.centroid.y - 30),
-                cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 255), 2);
-
-    // Hand-built features label (comparison)
+    snprintf(text, sizeof(text), "[CNN] %s (ssd=%.2f)", cnnLabel.c_str(), cnnDist);
+    cv::putText(display, text, cv::Point(rf.centroid.x - 80, rf.centroid.y + 30),
+                cv::FONT_HERSHEY_SIMPLEX, 2.6, cv::Scalar(0, 255, 255), 4);
     if (showComparison) {
-        sprintf(text, "[HBF] %s (d=%.2f)", hbfLabel.c_str(), hbfDist);
-        cv::putText(display, text,
-                    cv::Point(rf.centroid.x - 80, rf.centroid.y + 20),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 200, 0), 2);
+        snprintf(text, sizeof(text), "[HBF] %s (d=%.2f)", hbfLabel.c_str(), hbfDist);
+        cv::putText(display, text, cv::Point(rf.centroid.x - 80, rf.centroid.y + 120),
+                    cv::FONT_HERSHEY_SIMPLEX, 2.6, cv::Scalar(255, 200, 0), 4);
     }
 }
 
 // ============================================================
-// Main — real-time one-shot embedding classifier
+// Main - still image one-shot embedding classifier
 // ============================================================
 
 int main(int argc, char *argv[]) {
-    if (argc < 2) {
-        std::cout << "Usage: embedding_classifier <resnet18.onnx> [embed.csv] [features.csv]" << std::endl;
-        std::cout << "\n  resnet18.onnx   - ResNet18 ONNX model file" << std::endl;
-        std::cout << "  embed.csv       - Embedding training DB (default: training_data/embeddings.csv)" << std::endl;
-        std::cout << "  features.csv    - Hand-built features DB for comparison (default: training_data/features.csv)" << std::endl;
+    if (argc < 3) {
+        std::cout << "Usage: ./bin/embedding_classifier <resnet.onnx> <image> [embed.csv] [features.csv]" << std::endl;
+        std::cout << "Example: ./bin/embedding_classifier resnet18-v2-7.onnx phone.png" << std::endl;
         return -1;
     }
 
     std::string modelPath   = argv[1];
-    std::string embedDBFile = (argc >= 3) ? argv[2] : "training_data/embeddings.csv";
-    std::string featFile    = (argc >= 4) ? argv[3] : "training_data/features.csv";
+    std::string imagePath   = argv[2];
+    std::string embedDBFile = (argc >= 4) ? argv[3] : "training_data/embeddings.csv";
+    std::string featFile    = (argc >= 5) ? argv[4] : "training_data/features.csv";
 
     // Load ResNet18
     std::cout << "Loading ResNet18 from: " << modelPath << std::endl;
     cv::dnn::Net net = cv::dnn::readNetFromONNX(modelPath);
-    if (net.empty()) {
-        std::cerr << "Failed to load: " << modelPath << std::endl;
-        return -1;
-    }
+    if (net.empty()) { std::cerr << "Failed to load model." << std::endl; return -1; }
     net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
     net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
     std::cout << "ResNet18 loaded." << std::endl;
@@ -519,149 +383,72 @@ int main(int argc, char *argv[]) {
     computeFeatureStdev(featDB, stdev);
     std::cout << "Hand-built DB: " << featDB.size() << " samples." << std::endl;
 
-    // Open camera
-    cv::VideoCapture cap(0);
-    if (!cap.isOpened()) { std::cerr << "Cannot open camera." << std::endl; return -1; }
+    // Load image
+    cv::Mat frame = cv::imread(imagePath);
+    if (frame.empty()) { std::cerr << "Could not read: " << imagePath << std::endl; return -1; }
 
-    cv::namedWindow("Embedding Classifier", cv::WINDOW_AUTOSIZE);
-    int manualThreshold = 128;
-    cv::createTrackbar("Threshold", "Embedding Classifier", &manualThreshold, 255);
+    // Pipeline
+    int thresh = computeDynamicThreshold(frame);
+    cv::Mat binary, cleaned;
+    thresholdImage(frame, binary, thresh);
+    morphologicalCleanup(binary, cleaned);
 
-    bool compareMode = !featDB.empty();
-    bool showROI = false;
+    RegionFeatures rf = extractLargestRegion(cleaned, 500);
+    cv::Mat display = frame.clone();
 
-    std::cout << "\n=== One-Shot Embedding Classifier ===" << std::endl;
-    std::cout << "  Model: ResNet18 (512-dim, layer: resnetv22_flatten0_reshape0)" << std::endl;
-    std::cout << "  Distance: Sum of Squared Differences (SSD)" << std::endl;
-    std::cout << "  Comparison mode: " << (compareMode ? "ON" : "OFF") << std::endl;
-    std::cout << "\nControls:" << std::endl;
-    std::cout << "  q - Quit" << std::endl;
-    std::cout << "  n - Add new embedding training sample (one-shot)" << std::endl;
-    std::cout << "  c - Toggle comparison mode (CNN vs hand-built)" << std::endl;
-    std::cout << "  v - Toggle ROI preview window" << std::endl;
-    std::cout << "  s - Save screenshot + ROI image" << std::endl;
+    std::string cnnLabel = "no embed data";
+    float cnnDist = 0;
+    std::string hbfLabel = "";
+    double hbfDist = 0;
 
-    cv::Mat frame, binary, cleaned;
+    if (rf.label != -1) {
+        // Prepare ROI using professor's utility
+        cv::Mat embimage;
+        prepEmbeddingImage(frame, embimage,
+                           rf.centroid.x, rf.centroid.y,
+                           (float)rf.orientation,
+                           rf.minE1, rf.maxE1,
+                           rf.minE2, rf.maxE2, 0);
 
-    for (;;) {
-        cap >> frame;
-        if (frame.empty()) break;
+        if (!embimage.empty()) {
+            cv::Mat embMat;
+            getEmbedding(embimage, embMat, net, 0);
+            std::vector<float> embedding = matToVector(embMat);
 
-        int thresh = computeDynamicThreshold(frame);
-        thresholdImage(frame, binary, std::max(thresh, manualThreshold));
-        morphologicalCleanup(binary, cleaned);
+            bool trainMode = (std::string(argv[argc-1]) == "-train");
 
-        RegionFeatures rf = extractLargestRegion(cleaned, 500);
-        cv::Mat display = frame.clone();
-
-        std::string cnnLabel = "no embed data";
-        float cnnDist = 0;
-        std::string hbfLabel = "";
-        double hbfDist = 0;
-
-        if (rf.label != -1) {
-            // --- Step A-C: Prepare ROI using professor's method ---
-            cv::Mat embimage;
-            prepEmbeddingImage(frame, embimage,
-                               rf.centroid.x, rf.centroid.y,
-                               (float)rf.orientation,
-                               rf.minE1, rf.maxE1,
-                               rf.minE2, rf.maxE2, 0);
-
-            if (showROI && !embimage.empty()) {
-                cv::Mat roiDisplay;
-                cv::resize(embimage, roiDisplay, cv::Size(224, 224));
-                cv::imshow("ROI (224x224)", roiDisplay);
-            }
-
-            // --- Step D-E: Compute embedding ---
-            if (!embimage.empty()) {
-                cv::Mat embMat;
-                getEmbedding(embimage, embMat, net, 0);
-                std::vector<float> embedding = matToVector(embMat);
-
-                // Classify with embedding
-                if (!embedDB.empty()) {
-                    cnnLabel = classifyEmbedding(embedding, embedDB, cnnDist);
-                }
-            }
-
-            // Hand-built features classification (for comparison)
-            if (compareMode && !featDB.empty()) {
-                double feats[NUM_FEATURES];
-                featuresToArray(rf, feats);
-                hbfLabel = classifyHandBuilt(feats, featDB, stdev, hbfDist);
-            }
-
-            drawResults(display, rf, cnnLabel, cnnDist,
-                        hbfLabel, hbfDist, compareMode);
-        }
-
-        // HUD
-        char hud[256];
-        sprintf(hud, "CNN: %d samples | HBF: %d samples | Compare: %s",
-                (int)embedDB.size(), (int)featDB.size(),
-                compareMode ? "ON" : "OFF");
-        cv::putText(display, hud, cv::Point(10, 30),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 0), 2);
-
-        cv::imshow("Embedding Classifier", display);
-
-        // Key handling
-        int key = cv::waitKey(10);
-        if (key == 'q') break;
-        else if (key == 'c') {
-            compareMode = !compareMode;
-            std::cout << "Comparison mode: " << (compareMode ? "ON" : "OFF") << std::endl;
-        }
-        else if (key == 'v') {
-            showROI = !showROI;
-            if (!showROI) cv::destroyWindow("ROI (224x224)");
-            std::cout << "ROI preview: " << (showROI ? "ON" : "OFF") << std::endl;
-        }
-        else if (key == 'n' && rf.label != -1) {
-            // One-shot training: capture a single embedding
-            cv::Mat embimage;
-            prepEmbeddingImage(frame, embimage,
-                               rf.centroid.x, rf.centroid.y,
-                               (float)rf.orientation,
-                               rf.minE1, rf.maxE1,
-                               rf.minE2, rf.maxE2, 0);
-
-            if (!embimage.empty()) {
-                cv::Mat embMat;
-                getEmbedding(embimage, embMat, net, 0);
-                std::vector<float> embedding = matToVector(embMat);
-
-                std::cout << "Enter label for this object: ";
-                std::string newLabel;
-                std::getline(std::cin, newLabel);
-                if (!newLabel.empty()) {
-                    EmbeddingSample s;
-                    s.label = newLabel;
-                    s.embedding = embedding;
-                    embedDB.push_back(s);
-                    saveEmbedding(embedDBFile, newLabel, embedding);
-                    std::cout << "Saved one-shot embedding for '" << newLabel
-                              << "'. DB: " << embedDB.size() << " samples." << std::endl;
-                }
-            }
-        }
-        else if (key == 's') {
-            cv::imwrite("embedding_output.jpg", display);
-            if (rf.label != -1) {
-                cv::Mat embimage;
-                prepEmbeddingImage(frame, embimage,
-                                   rf.centroid.x, rf.centroid.y,
-                                   (float)rf.orientation,
-                                   rf.minE1, rf.maxE1,
-                                   rf.minE2, rf.maxE2, 0);
-                if (!embimage.empty())
-                    cv::imwrite("embedding_roi.jpg", embimage);
-            }
-            std::cout << "Screenshots saved." << std::endl;
+        if (trainMode) {
+            std::string label = imagePath.substr(0, imagePath.find_last_of('.'));
+            label = label.substr(label.find_last_of("/\\") + 1);
+            saveEmbedding(embedDBFile, label, embedding);
+            embedDB.push_back({label, embedding});
+            std::cout << "Saved embedding for '" << label << "'" << std::endl;
+            cnnLabel = label;
+        } else {
+            cnnLabel = classifyEmbedding(embedding, embedDB, cnnDist);
         }
     }
+
+        // Hand-built comparison
+        if (!featDB.empty()) {
+            double feats[NUM_FEATURES];
+            featuresToArray(rf, feats);
+            hbfLabel = classifyHandBuilt(feats, featDB, stdev, hbfDist);
+        }
+
+        drawResults(display, rf, cnnLabel, cnnDist, hbfLabel, hbfDist, !featDB.empty());
+    }
+
+    std::cout << "[CNN] Classified as: " << cnnLabel << " (ssd=" << cnnDist << ")" << std::endl;
+    std::cout << "[HBF] Classified as: " << hbfLabel << " (d=" << hbfDist << ")" << std::endl;
+
+    std::string baseName = imagePath.substr(0, imagePath.find_last_of('.'));
+    std::string outPath = baseName + "_embedding.jpg";
+    cv::imwrite(outPath, display);
+    std::cout << "Saved: " << outPath << std::endl;
+
+    cv::imshow("Embedding Classifier", display);
+    cv::waitKey(0);
 
     return 0;
 }
