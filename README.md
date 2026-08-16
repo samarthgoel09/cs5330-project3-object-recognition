@@ -40,7 +40,7 @@ cs5330-project3/
 │   ├── charger/
 │   └── scissors/
 ├── plot_embeddings.py              # Python script for 2D PCA embedding plot (Extension 4)
-├── resnet18-v2-7.onnx              # ResNet18 ONNX model (download from course)
+├── resnet18-v2-7.onnx              # ResNet18 ONNX model — NOT in this repo, see Prerequisites
 ├── bin/                            # Compiled executables (created during build)
 ├── Makefile                        # macOS build file
 └── README.md
@@ -71,7 +71,13 @@ Both are integrated into `classifier.cpp`, `evaluate.cpp`, and `embedding_classi
 
 - **OpenCV 4.x** installed via Homebrew (includes DNN module for Task 9)
 - **clang++ with C++17** support
-- **ResNet18 ONNX model** — `resnet18-v2-7.onnx` placed in project root
+- **ResNet18 ONNX model** — `resnet18-v2-7.onnx`, placed in the project root.
+  **This file is not in the repository.** It is a 44 MB pretrained model from the ONNX
+  model zoo, not part of this project's work, so it is not committed here. It was
+  provided with the CS 5330 course materials and is also available from the
+  [ONNX model zoo](https://github.com/onnx/models). Only Task 9 (the CNN embedding
+  classifier) needs it; every other task runs without it. The path is passed on the
+  command line, so it can live anywhere.
 
 ---
 

@@ -1,8 +1,9 @@
 
-# Executables
+# Executables and object files
 bin/
 *.exe
 *.obj
+*.o
 
 # Visual Studio files
 .vs/
@@ -30,3 +31,11 @@ Thumbs.db
 
 # Keep training CSV
 !training_data/*.csv
+
+# Pretrained model. Not our work and 44 MB; see the README for where to get it.
+*.onnx
+models/
+
+# Accidental output file created by a stray argument on the embedding_classifier
+# command line in the README's Task 9 example.
+/-train
